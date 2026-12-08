@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
 
@@ -200,12 +201,28 @@ namespace ImageOrganizer.ViewModel
             return await Render(resourceCreator);
         }
 
-        public async Task<bool> Render(ICanvasResourceCreator? resourceCreator = null)
+        /// <summary>
+        /// Renders the image into <see cref="Bitmap"/>.
+        /// </summary>
+        /// <param name="resourceCreator">The device to render with, or <see langword="null"/> for the shared device</param>
+        /// <param name="cancellationToken">
+        /// Abandons the render once cancelled, in which case the image is left as it was
+        /// and <see langword="false"/> is returned
+        /// </param>
+        /// <returns><see langword="true"/> if the bitmap is available, otherwise <see langword="false"/></returns>
+        public async Task<bool> Render(ICanvasResourceCreator? resourceCreator = null, CancellationToken cancellationToken = default)
         {
-            if (!IsReady && await MakeReadyAsync() == false)
+            if (!IsReady)
             {
-                IsCached = false;
-                return false;
+                var isReady = await MakeReadyAsync(cancellationToken);
+                if (cancellationToken.IsCancellationRequested)
+                    return false;
+
+                if (!isReady)
+                {
+                    IsCached = false;
+                    return false;
+                }
             }
 
             if (File is null)
@@ -224,7 +241,12 @@ namespace ImageOrganizer.ViewModel
             {
                 resourceCreator ??= CanvasDevice.GetSharedDevice();
                 using var stream = await File.OpenReadAsync();
+                if (cancellationToken.IsCancellationRequested)
+                    return false;
+
                 using var sourceBitmap = await CanvasBitmap.LoadAsync(resourceCreator, stream, BitmapDpi);
+                if (cancellationToken.IsCancellationRequested)
+                    return false;
 
                 var rt = new CanvasRenderTarget(
                     resourceCreator,
@@ -245,6 +267,9 @@ namespace ImageOrganizer.ViewModel
             }
             catch
             {
+                if (cancellationToken.IsCancellationRequested)
+                    return false;
+
                 Bitmap = null;
                 IsCached = false;
                 return false;
@@ -356,10 +381,14 @@ namespace ImageOrganizer.ViewModel
         #endregion
 
         #region Method Overrides (MediaFile)
-        public override async Task<bool> MakeReadyAsync()
+        public override async Task<bool> MakeReadyAsync(CancellationToken cancellationToken)
         {
             // Load file from path
-            if (await base.MakeReadyAsync() == false)
+            var isFileReady = await base.MakeReadyAsync(cancellationToken);
+            if (cancellationToken.IsCancellationRequested)
+                return false;
+
+            if (!isFileReady)
             {
                 IsReady = false;
                 return false;
@@ -372,6 +401,8 @@ namespace ImageOrganizer.ViewModel
                 var strHeight = "System.Image.VerticalSize";
                 var propRequestList = new List<string> { strWidth, strHeight };
                 var propResultList = await File?.Properties.RetrievePropertiesAsync(propRequestList);
+                if (cancellationToken.IsCancellationRequested)
+                    return false;
 
                 var width = (uint)propResultList[strWidth];
                 var height = (uint)propResultList[strHeight];
@@ -381,6 +412,9 @@ namespace ImageOrganizer.ViewModel
             }
             catch (Exception)
             {
+                if (cancellationToken.IsCancellationRequested)
+                    return false;
+
                 IsReady = false;
                 return false;
             }

@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
 using System.Xml.Linq;
@@ -78,7 +79,16 @@ namespace ImageOrganizer.ViewModel
         #endregion
 
         #region Public Methods
-        public virtual async Task<bool> MakeReadyAsync()
+        public Task<bool> MakeReadyAsync()
+        {
+            return MakeReadyAsync(CancellationToken.None);
+        }
+
+        /// <param name="cancellationToken">
+        /// Abandons the operation once cancelled, in which case the file is left as it was
+        /// and <see langword="false"/> is returned
+        /// </param>
+        public virtual async Task<bool> MakeReadyAsync(CancellationToken cancellationToken)
         {
             if (IsReady)
                 return true;
@@ -97,12 +107,19 @@ namespace ImageOrganizer.ViewModel
 
             try
             {
-                File = await StorageFile.GetFileFromPathAsync(Path);
+                var file = await StorageFile.GetFileFromPathAsync(Path);
+                if (cancellationToken.IsCancellationRequested)
+                    return false;
+
+                File = file;
                 Name = File.DisplayName;
                 Id = File.FolderRelativeId;
             }
             catch
             {
+                if (cancellationToken.IsCancellationRequested)
+                    return false;
+
                 File = null;
                 Name = string.Empty;
                 Id = string.Empty;

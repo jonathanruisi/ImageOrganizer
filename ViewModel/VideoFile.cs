@@ -4,6 +4,7 @@ using JLR.Utility.WinUI.ViewModel;
 using System;
 using System.Collections.Generic;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
 
@@ -44,9 +45,13 @@ namespace ImageOrganizer.ViewModel
         #endregion
 
         #region Method Overrides (MediaFile)
-        public override async Task<bool> MakeReadyAsync()
+        public override async Task<bool> MakeReadyAsync(CancellationToken cancellationToken)
         {
-            IsReady = await base.MakeReadyAsync();
+            var isReady = await base.MakeReadyAsync(cancellationToken);
+            if (cancellationToken.IsCancellationRequested)
+                return false;
+
+            IsReady = isReady;
             return IsReady;
         }
         #endregion

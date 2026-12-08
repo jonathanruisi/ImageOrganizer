@@ -25,6 +25,10 @@ namespace ImageOrganizer
         private readonly Dictionary<ImageFile, LinkedListNode<ImageFile>> _cacheMap = new(ReferenceEqualityComparer.Instance);
         private readonly LinkedList<ImageFile> _lruList = new();
         private readonly SemaphoreSlim _loadGate = new(1, 1);
+        private readonly CancellationTokenSource _disposalSource = new();
+
+        // Kept separately, since the token cannot be read from the source once the source is disposed
+        private readonly CancellationToken _disposalToken;
         private int _capacity;
         private long _memoryLimit;
         private ImageFile? _companion;
@@ -101,6 +105,7 @@ namespace ImageOrganizer
         #region Constructor
         public LruBitmapCache(int capacity, long memoryLimit = 0)
         {
+            _disposalToken = _disposalSource.Token;
             Capacity = capacity;
             MemoryLimit = memoryLimit;
         }
@@ -162,15 +167,16 @@ namespace ImageOrganizer
 
                 // The size of the image is found first, which is far cheaper than decoding an image there is no room for.
                 // An image that cannot be loaded is passed over, since it says nothing about the room that is left.
-                if (!imageFile.IsReady && await imageFile.MakeReadyAsync() == false)
-                    return true;
+                // Nothing more can be loaded once the cache is disposed, which is not the same as an image failing to load.
+                if (!imageFile.IsReady && await imageFile.MakeReadyAsync(_disposalToken) == false)
+                    return !disposed;
 
                 if (FindNode(activeImage) is not { } activeNode || !HasRoomFor(imageFile.RenderedSize, activeNode))
                     return false;
 
                 var node = await CacheImageAsync(resourceCreator, imageFile);
                 if (node is null)
-                    return true;
+                    return !disposed;
 
                 if (FindNode(activeImage) is { } keep)
                 {
@@ -249,18 +255,27 @@ namespace ImageOrganizer
         /// <summary>
         /// Renders an image if it is not in the cache, and makes it the most recently used image.
         /// </summary>
-        /// <returns>The image's place in the cache, or <see langword="null"/> if the image could not be rendered</returns>
+        /// <returns>
+        /// The image's place in the cache, or <see langword="null"/> if the image could not be rendered
+        /// or the cache has been disposed
+        /// </returns>
         private async Task<LinkedListNode<ImageFile>?> CacheImageAsync(ICanvasResourceCreator resourceCreator, ImageFile imageFile)
         {
+            if (disposed)
+                return null;
+
             _device = resourceCreator.Device;
 
             if ((FindNode(imageFile) is null || imageFile.Bitmap is null) &&
-                await imageFile.Render(resourceCreator) == false)
+                await imageFile.Render(resourceCreator, _disposalToken) == false)
             {
                 if (FindNode(imageFile) is { } failedNode)
                     Remove(failedNode);
                 return null;
             }
+
+            if (disposed)
+                return null;
 
             // The cache may have changed while the image was rendering, so its place is looked up again
             var node = FindNode(imageFile);
@@ -365,7 +380,11 @@ namespace ImageOrganizer
             {
                 if (disposing)
                 {
+                    // Loads that are still under way are abandoned. They would otherwise finish after the owner
+                    // of the cache is gone, and change images that the user interface may no longer be able to show.
+                    _disposalSource.Cancel();
                     ClearCache();
+                    _disposalSource.Dispose();
                 }
 
                 disposed = true;
