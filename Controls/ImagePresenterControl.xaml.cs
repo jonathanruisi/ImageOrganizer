@@ -1555,10 +1555,13 @@ namespace ImageOrganizer.Controls
                         r.UpdateCacheMemoryLimit();
 
                     var isAvailable = await r._bitmapCache.LoadImageAsync(r.SwapChainPanel.SwapChain.Device, imageFile);
-                    if (isAvailable)
-                        r.SetLayerToActiveImage(true);
-                    else
+
+                    // Another image may have become active while this one was loading.
+                    // It is displayed by its own handler, once it has been loaded.
+                    if (!isAvailable || !ReferenceEquals(r.ViewModel.ActiveElement, imageFile))
                         return;
+
+                    r.SetLayerToActiveImage(true);
 
                     r._mediaIndex = imageFile.Parent.Children.IndexOf(imageFile);
                     r._mediaTotal = imageFile.Parent.Children.Count;
