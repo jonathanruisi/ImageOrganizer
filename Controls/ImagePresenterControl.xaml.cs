@@ -617,6 +617,16 @@ namespace ImageOrganizer.Controls
                     e.Handled = true;
                 }
             }
+            else if (sender.Key == VirtualKey.L)
+            {
+                if (ActiveLayerInstance?.ImageFile is not null)
+                {
+                    LockTranslation = !LockTranslation;
+                    LockScaling = !LockScaling;
+                    LockRotation = !LockRotation;
+                    e.Handled = true;
+                }
+            }
         }
 
         private void ButtonResetToneAdjustments_Click(object sender, RoutedEventArgs e)
