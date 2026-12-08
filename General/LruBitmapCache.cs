@@ -31,6 +31,9 @@ namespace ImageOrganizer
         private readonly CancellationToken _disposalToken;
         private int _capacity;
         private long _memoryLimit;
+
+        // The image that was asked for last, which is the one being shown or about to be
+        private ImageFile? _activeImage;
         private ImageFile? _companion;
         private CanvasDevice? _device;
         private bool disposed;
@@ -115,9 +118,26 @@ namespace ImageOrganizer
         /// <summary>
         /// Loads an image that is needed now, releasing as many of the other images as it takes to fit it.
         /// </summary>
+        /// <remarks>
+        /// An image that is in the cache already is available straight away,
+        /// without waiting for an image that is being loaded at the time.
+        /// </remarks>
         /// <returns><see langword="true"/> if the image is available, otherwise <see langword="false"/></returns>
         public async Task<bool> LoadImageAsync(ICanvasResourceCreator resourceCreator, ImageFile imageFile)
         {
+            // Noted before anything is waited for, since images do not become available in the order they are asked for
+            _activeImage = imageFile;
+
+            // Images are loaded one at a time, and an image that is being loaded ahead can take a while.
+            // Waiting for it here would hold up the display of an image that only has to be marked as used.
+            if (FindNode(imageFile) is { } cachedNode && imageFile.Bitmap is not null)
+            {
+                _lruList.Remove(cachedNode);
+                _lruList.AddFirst(cachedNode);
+                Evict(cachedNode);
+                return true;
+            }
+
             await _loadGate.WaitAsync();
             try
             {
@@ -125,8 +145,18 @@ namespace ImageOrganizer
                 if (node is null)
                     return false;
 
-                Evict(node);
-                return true;
+                // Another image may have been asked for in the meantime. If it is loaded then it is the one being shown,
+                // so this image takes the place of the image used just before it rather than displacing it.
+                var keep = node;
+                if (!ReferenceEquals(_activeImage, imageFile) && _activeImage is { } activeImage && FindNode(activeImage) is { } activeNode)
+                {
+                    _lruList.Remove(node);
+                    _lruList.AddAfter(activeNode, node);
+                    keep = activeNode;
+                }
+
+                Evict(keep);
+                return FindNode(imageFile) is not null;
             }
             finally
             {
@@ -246,6 +276,7 @@ namespace ImageOrganizer
                 node.ReleaseCache();
             _cacheMap.Clear();
             _lruList.Clear();
+            _activeImage = null;
             _companion = null;
             _device?.Trim();
         }
