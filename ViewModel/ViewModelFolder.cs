@@ -258,7 +258,7 @@ namespace ImageOrganizer.ViewModel
                 }
             }
 
-            var taskList = new List<Task<bool>>();
+            /*var taskList = new List<Task<bool>>();
             foreach (var file in Children.OfType<ViewModelFile>())
             {
                 taskList.Add(file.MakeReadyAsync());
@@ -267,7 +267,7 @@ namespace ImageOrganizer.ViewModel
             await foreach (var task in Task.WhenEach(taskList))
             {
                 await task;
-            }
+            }*/
 
             Messenger.Send(new CloseInfoBarMessage());
             HasUnrealizedChildren = false;

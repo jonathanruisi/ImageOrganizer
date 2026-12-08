@@ -5,6 +5,7 @@ using ImageOrganizer.ViewModel;
 
 using JLR.Utility.WinUI;
 using JLR.Utility.WinUI.Graphics;
+using JLR.Utility.WinUI.Messaging;
 using JLR.Utility.WinUI.ViewModel;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -42,6 +43,15 @@ namespace ImageOrganizer.Controls
 {
     public sealed partial class ImagePresenterControl : UserControl
     {
+        #region Constants
+        // The fraction of the video memory budget that the cache fills when it sizes itself, which leaves room
+        // for the swap chain, for images while they are decoded, and for other applications
+        private const double AutoCacheMemoryFraction = 0.75;
+
+        // How long, in milliseconds, the video memory budget is relied on before it is read again
+        private const int VideoMemoryBudgetLifetime = 5000;
+        #endregion
+
         #region Fields
         private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _renderTimer;
         private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _autoAdvanceTimer;
@@ -49,13 +59,24 @@ namespace ImageOrganizer.Controls
         private readonly InputCursor _primaryCursor, _hoverCursor, _dragCursor;
         private readonly InputCursor _dragWECursor, _dragNSCursor, _dragNESWCursor, _dragNWSECursor;
         private readonly List<ImagePresenterLayer> _layers;
+
+        // The image that was displayed before the current one, in the view that it is overlaid in.
+        // It is kept whether or not it is being overlaid, so that it is there when the overlay is turned on.
+        private ImagePresenterLayer? _previousImageLayer;
+
+        // The folder of the displayed image, whose images decide whether the previous image can be overlaid
+        private ViewModelFolder? _overlayFolder;
+        private bool _isOverlayUpdatePending;
         private int _mediaIndex, _mediaTotal;
         private int _isPreCaching;
+        private long _videoMemoryBudgetTime;
         private bool _isScaling = false;
+        private bool _autoAdvancePreviouslyActive = false;
         private Point _previousPointerPosition = new(0, 0);
         private ICanvasBrush? _alignmentGridPrimaryBrush, _alignmentGridSecondaryBrush, _cropRectangleBrush;
         private CanvasGeometry? _alignmentGridPrimaryGeometry, _alignmentGridSecondaryGeometry;
         private readonly HighlightsAndShadowsEffect _toneEffect = new();
+        private readonly GrayscaleEffect _previousImageGrayscaleEffect = new();
         private Size _alignmentGridGeometrySize;
         private float _alignmentGridGeometryThickness;
         #endregion
@@ -92,6 +113,7 @@ namespace ImageOrganizer.Controls
 
             // Initialize bitmap cache
             _bitmapCache = new(CacheCapacity);
+            UpdateCacheMemoryLimit();
 
             // Initialize layer list and add the background layer (index 0) to it.
             // The background layer is always present and cannot be removed.
@@ -111,6 +133,11 @@ namespace ImageOrganizer.Controls
                 return;
 
             var isActiveLayer = layerIndex == ActiveLayer;
+
+            // The image being replaced is noted while the view of the control is still the one it is displayed in
+            if (isActiveLayer)
+                SetPreviousImage(_layers[layerIndex], imageFile);
+
             _layers[layerIndex] = new ImagePresenterLayer(this, imageFile);
             if (makeActive)
                 ActiveLayer = layerIndex;
@@ -130,6 +157,7 @@ namespace ImageOrganizer.Controls
             //LockScaling = false;
             //LockRotation = false;
             EnableCropMode = false;
+            UpdatePreviousImageOverlay();
 
             // The subjects belong to the image of the active layer.
             // If the active layer changed above, they have already been refreshed.
@@ -154,17 +182,24 @@ namespace ImageOrganizer.Controls
 
             // Add the background layer back to the list
             _layers.Add(new ImagePresenterLayer(this));
+            _previousImageLayer = null;
+            UpdatePreviousImageOverlay();
             RefreshSubjects();
         }
 
-        public void ScaleLayerToFit(int layerIndex = 0)
+        /// <summary>
+        /// Scales and centers a layer to fit the view. This is an explicit request, so the locks do not apply.
+        /// </summary>
+        public void ScaleLayerToFit(int layerIndex = 0) => ScaleLayerToFit(layerIndex, false);
+
+        private void ScaleLayerToFit(int layerIndex, bool respectLocks)
         {
             if (layerIndex < 0 || layerIndex >= _layers.Count)
                 return;
 
-            if (!LockScaling)
+            if (!respectLocks || !LockScaling)
                 ImageScale = _layers[layerIndex].GetFitScale(SwapChainPanel.ActualWidth, SwapChainPanel.ActualHeight);
-            if (!LockTranslation)
+            if (!respectLocks || !LockTranslation)
             {
                 ImageTranslationX = 0;
                 ImageTranslationY = 0;
@@ -284,6 +319,16 @@ namespace ImageOrganizer.Controls
                 ip._toneEffect.Highlights = (float)clamped;
         }
 
+        private static void OnPreviousImageOpacityChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+        {
+            if (d is not ImagePresenterControl ip)
+                return;
+
+            var clamped = Math.Clamp((double)e.NewValue, 0.0, 1.0);
+            if (clamped != (double)e.NewValue)
+                ip.PreviousImageOpacity = clamped;
+        }
+
         private static void OnCanvasBrushChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
         {
             if (d is not ImagePresenterControl ip || ip.SwapChainPanel.SwapChain is null)
@@ -319,6 +364,14 @@ namespace ImageOrganizer.Controls
                 return;
 
             ip._bitmapCache.Capacity = ((int)e.NewValue);
+        }
+
+        private static void OnCacheMemoryLimitChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+        {
+            if (d is not ImagePresenterControl ip)
+                return;
+
+            ip.UpdateCacheMemoryLimit();
         }
 
         private static void OnEnableCropModeChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -398,6 +451,14 @@ namespace ImageOrganizer.Controls
         {
             if (d is not ImagePresenterControl ip)
                 return;
+
+            if (ip.OverlayPreviousImage && !ip.CanOverlayPreviousImage)
+            {
+                ip.OverlayPreviousImage = false;
+                return;
+            }
+
+            ip.UpdatePreviousImageCache();
         }
 
         private static void OnActiveLayerChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -406,6 +467,10 @@ namespace ImageOrganizer.Controls
                 return;
 
             ip.ActiveLayerInstance?.UpdateTransform();
+
+            // The previous image is the one that the layer which was active displayed before its current one
+            ip._previousImageLayer = null;
+            ip.UpdatePreviousImageOverlay();
             ip.RefreshSubjects();
         }
         #endregion
@@ -489,9 +554,36 @@ namespace ImageOrganizer.Controls
                     e.Handled = true;
                 }
             }
+            else if (sender.Key == VirtualKey.Space)
+            {
+                if (ActiveLayerInstance?.ImageFile is not null)
+                {
+                    if (IsAutoAdvanceActive)
+                        IsAutoAdvanceActive = false;
+                    else
+                        IsAutoAdvanceActive = true;
+                    e.Handled = true;
+                }
+            }
+            else if (sender.Key == VirtualKey.PageDown)
+            {
+                if (AutoAdvanceRate > 25)
+                {
+                    AutoAdvanceRate -= 25;
+                    e.Handled = true;
+                }
+            }
+            else if (sender.Key == VirtualKey.PageUp)
+            {
+                if (AutoAdvanceRate < 1000)
+                {
+                    AutoAdvanceRate += 25;
+                    e.Handled = true;
+                }
+            }
             else if (sender.Key == VirtualKey.F)
             {
-                if (ActiveLayerInstance?.ImageFile is not null && !LockScaling)
+                if (ActiveLayerInstance?.ImageFile is not null)
                 {
                     if (sender.Modifiers.HasFlag(VirtualKeyModifiers.Control))
                         ImageScale = 1;
@@ -503,7 +595,7 @@ namespace ImageOrganizer.Controls
             }
             else if (sender.Key == VirtualKey.O)
             {
-                if (ActiveLayerInstance?.ImageFile is not null)
+                if (CanOverlayPreviousImage)
                 {
                     OverlayPreviousImage = !OverlayPreviousImage;
                     e.Handled = true;
@@ -573,6 +665,27 @@ namespace ImageOrganizer.Controls
             {
                 _toneEffect.Source = bitmap;
                 ds.DrawImage(_toneEffect, 0, 0);
+            }
+
+            // The previous image is drawn over the current one, in the view it has of its own
+            if (OverlayPreviousImage && _previousImageLayer is { ImageFile.Bitmap: CanvasBitmap previousBitmap } previousLayer)
+            {
+                // It is given the tone adjustments of the current image, and only then is the color taken out of it
+                ICanvasImage previousImage = previousBitmap;
+                if (_toneEffect.Shadows != 0f || _toneEffect.Highlights != 0f)
+                {
+                    _toneEffect.Source = previousBitmap;
+                    previousImage = _toneEffect;
+                }
+
+                if (IsPreviousImageDesaturated)
+                {
+                    _previousImageGrayscaleEffect.Source = previousImage;
+                    previousImage = _previousImageGrayscaleEffect;
+                }
+
+                ds.Transform = previousLayer.Transform;
+                ds.DrawImage(previousImage, 0, 0, previousBitmap.Bounds, (float)PreviousImageOpacity);
             }
             ds.Transform = Matrix3x2.Identity;
 
@@ -684,6 +797,30 @@ namespace ImageOrganizer.Controls
             }
 
             ActiveLayerInstance?.UpdateTransform();
+
+            // The view of the previous image changes with the size of the panel the way the view of the control does
+            if (_previousImageLayer is { View: { } view } previousLayer)
+            {
+                var oldFitScale = previousLayer.GetFitScale(e.PreviousSize.Width, e.PreviousSize.Height);
+                var newFitScale = previousLayer.GetFitScale(e.NewSize.Width, e.NewSize.Height);
+                if (!LockScaling && oldFitScale > 0 && newFitScale > 0)
+                {
+                    var scaleRatio = newFitScale / oldFitScale;
+                    view = view with { Scale = view.Scale * scaleRatio };
+                    if (!LockTranslation)
+                    {
+                        view = view with
+                        {
+                            TranslationX = view.TranslationX * scaleRatio,
+                            TranslationY = view.TranslationY * scaleRatio
+                        };
+                    }
+
+                    previousLayer.View = view;
+                }
+
+                previousLayer.UpdateTransform();
+            }
         }
         #endregion
 
@@ -716,6 +853,9 @@ namespace ImageOrganizer.Controls
 
             if (point.Properties.IsLeftButtonPressed)
             {
+                _autoAdvancePreviouslyActive = IsAutoAdvanceActive;
+                IsAutoAdvanceActive = false;
+
                 // Left-click occured within the image bounds while the level line tool is active,
                 // so capture the pointer for drawing the line
                 if (isWithinImage && BeginLevelLine(layer, point.Position))
@@ -734,7 +874,7 @@ namespace ImageOrganizer.Controls
                     layer.CropRectAdjustmentLocation = cropRectProximity;
                 }
                 // Left-click occured within the image bounds
-                else if (isWithinImage && !LockTranslation)
+                else if (isWithinImage)
                 {
                     // If the Control key is held down, center the image on the pointer position
                     if (e.KeyModifiers.HasFlag(VirtualKeyModifiers.Control))
@@ -777,6 +917,7 @@ namespace ImageOrganizer.Controls
             SetCursor(isWithinImage, cropRectProximity);
             layer.IsDragging = false;
             layer.IsCropping = false;
+            IsAutoAdvanceActive = _autoAdvancePreviouslyActive;
         }
 
         private void PresentationBorder_PointerCanceled(object sender, PointerRoutedEventArgs e)
@@ -794,6 +935,7 @@ namespace ImageOrganizer.Controls
             SetCursor(isWithinImage, cropRectProximity);
             layer.IsDragging = false;
             layer.IsCropping = false;
+            IsAutoAdvanceActive = _autoAdvancePreviouslyActive;
         }
 
         private void PresentationBorder_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
@@ -811,6 +953,7 @@ namespace ImageOrganizer.Controls
             SetCursor(isWithinImage, cropRectProximity);
             layer.IsDragging = false;
             layer.IsCropping = false;
+            IsAutoAdvanceActive = _autoAdvancePreviouslyActive;
         }
 
         private void PresentationBorder_PointerMoved(object sender, PointerRoutedEventArgs e)
@@ -971,27 +1114,26 @@ namespace ImageOrganizer.Controls
             var delta = point.Properties.MouseWheelDelta / 120.0; // Each notch of the wheel is 120 units
             var prevScaledImageSourceRect = layer.TransformedImageQuadrilateral.BoundingBox;
 
-            // Adjust the image rotation based on the mouse wheel delta
-            if (!LockRotation && e.KeyModifiers.HasFlag(VirtualKeyModifiers.Shift))
+            // Adjust the image rotation based on the mouse wheel delta.
+            // The crop rectangle is axis-aligned, so the image cannot be rotated while cropping.
+            if (!EnableCropMode && e.KeyModifiers.HasFlag(VirtualKeyModifiers.Shift))
             {
                 var magnitude = e.KeyModifiers.HasFlag(VirtualKeyModifiers.Control) ? 1 : RotationRate;
                 ImageRotation -= delta * magnitude;
             }
             // Adjust the image scale based on the mouse wheel delta
-            else if (!LockScaling && prevScaledImageSourceRect.Contains(point.Position))
+            else if (prevScaledImageSourceRect.Contains(point.Position))
             {
                 LinearImageScale += delta;
-                if (!LockTranslation)
-                {
-                    var boundingBox = layer.TransformedImageQuadrilateral.BoundingBox;
-                    var widthDelta = boundingBox.Width - prevScaledImageSourceRect.Width;
-                    var heightDelta = boundingBox.Height - prevScaledImageSourceRect.Height;
-                    var pointerOffsetX = point.Position.X - prevScaledImageSourceRect.GetCenterPoint().X;
-                    var pointerOffsetY = point.Position.Y - prevScaledImageSourceRect.GetCenterPoint().Y;
 
-                    ImageTranslationX -= (widthDelta * (pointerOffsetX / (prevScaledImageSourceRect.Width / 2))) / 2;
-                    ImageTranslationY -= (heightDelta * (pointerOffsetY / (prevScaledImageSourceRect.Height / 2))) / 2;
-                }
+                var boundingBox = layer.TransformedImageQuadrilateral.BoundingBox;
+                var widthDelta = boundingBox.Width - prevScaledImageSourceRect.Width;
+                var heightDelta = boundingBox.Height - prevScaledImageSourceRect.Height;
+                var pointerOffsetX = point.Position.X - prevScaledImageSourceRect.GetCenterPoint().X;
+                var pointerOffsetY = point.Position.Y - prevScaledImageSourceRect.GetCenterPoint().Y;
+
+                ImageTranslationX -= (widthDelta * (pointerOffsetX / (prevScaledImageSourceRect.Width / 2))) / 2;
+                ImageTranslationY -= (heightDelta * (pointerOffsetY / (prevScaledImageSourceRect.Height / 2))) / 2;
             }
 
             // The image may have moved under the stationary pointer
@@ -1017,7 +1159,7 @@ namespace ImageOrganizer.Controls
             {
                 if (!LockRotation)
                     ImageRotation = 0;
-                ScaleLayerToFit(layerIndex);
+                ScaleLayerToFit(layerIndex, true);
             }
             else
             {
@@ -1030,6 +1172,121 @@ namespace ImageOrganizer.Controls
                     ImageTranslationX = imageFile.Transform.TranslationX;
                     ImageTranslationY = imageFile.Transform.TranslationY;
                 }
+            }
+        }
+
+        /// <summary>
+        /// Notes the image of the active layer, which is about to display another image, as the previous image.
+        /// See <see cref="OverlayPreviousImage"/>.
+        /// </summary>
+        /// <param name="layer">The active layer, still as it is displayed</param>
+        /// <param name="nextImage">The image that is about to be displayed</param>
+        private void SetPreviousImage(ImagePresenterLayer layer, ImageFile nextImage)
+        {
+            // An image that is displayed again leaves the one that was displayed before it in place
+            if (ReferenceEquals(layer.ImageFile, nextImage))
+                return;
+
+            if (layer.ImageFile is not { Parent: not null } previousImage || previousImage.Parent != nextImage.Parent)
+            {
+                _previousImageLayer = null;
+                return;
+            }
+
+            _previousImageLayer = new ImagePresenterLayer(this, previousImage) { View = GetPreviousImageView(layer) };
+            _previousImageLayer.UpdateTransform();
+        }
+
+        /// <summary>
+        /// Works out the view that the image of the active layer is overlaid in once another image has taken its place.
+        /// </summary>
+        /// <remarks>
+        /// This is the view the image is given when it is displayed, as it is by <see cref="ApplyTransformPropertiesFromLayer"/>:
+        /// the image transform associated with it or, if it has none, fitted to the control, with whatever is locked
+        /// left as it is. A view the image has only been moved to since, without the transform being saved, is not kept.
+        /// </remarks>
+        private SubjectFrame GetPreviousImageView(ImagePresenterLayer layer)
+        {
+            var view = new SubjectFrame(ImageRotation, ImageScale, ImageTranslationX, ImageTranslationY);
+
+            // A view arranged around subjects or a level line is the one the next image starts out in,
+            // so the two images only line up if the previous image stays in it
+            if (IsViewTracked || layer.ImageFile is not { } imageFile)
+                return view;
+
+            var transform = imageFile.Transform;
+            var hasTransform = transform != default;
+            var fitScale = layer.GetFitScale(SwapChainPanel.ActualWidth, SwapChainPanel.ActualHeight);
+
+            if (!LockScaling)
+                view = view with { Scale = hasTransform ? transform.Scale * fitScale : fitScale };
+
+            // Crop mode locks the rotation to hold it at zero, which is not the rotation the image has outside of it
+            if (!LockRotation || EnableCropMode)
+                view = view with { Rotation = hasTransform ? transform.Rotation : 0 };
+
+            if (!LockTranslation)
+            {
+                view = view with
+                {
+                    TranslationX = hasTransform ? transform.TranslationX : 0,
+                    TranslationY = hasTransform ? transform.TranslationY : 0
+                };
+            }
+
+            return view;
+        }
+
+        /// <summary>
+        /// Brings the overlay of the previous image into line with the image being displayed: whether its folder holds
+        /// the two images it takes for <see cref="OverlayPreviousImage"/> to be set, whether the previous image is still
+        /// one of them, and which image the cache has to hold on to.
+        /// </summary>
+        private void UpdatePreviousImageOverlay()
+        {
+            _overlayFolder = ActiveLayerInstance?.ImageFile?.Parent as ViewModelFolder;
+
+            // An image that is no longer alongside the displayed one, such as one that was deleted, is not overlaid
+            if (_previousImageLayer?.ImageFile is { } previousImage && (_overlayFolder is null || previousImage.Parent != _overlayFolder))
+                _previousImageLayer = null;
+
+            CanOverlayPreviousImage = _overlayFolder is not null && _overlayFolder.Children.OfType<ImageFile>().Skip(1).Any();
+
+            // Clearing the property updates the cache as well
+            if (OverlayPreviousImage && !CanOverlayPreviousImage)
+                OverlayPreviousImage = false;
+            else
+                UpdatePreviousImageCache();
+        }
+
+        /// <summary>
+        /// Has the cache hold on to the previous image for as long as it is overlaid, which keeps it from being released
+        /// to make room for the images that are loaded ahead, and load it if it was released before it was overlaid.
+        /// </summary>
+        private void UpdatePreviousImageCache()
+        {
+            var previousImage = OverlayPreviousImage ? _previousImageLayer?.ImageFile : null;
+            _bitmapCache.Companion = previousImage;
+
+            if (previousImage is not null &&
+                ActiveLayerInstance?.ImageFile is { } activeImage &&
+                SwapChainPanel.SwapChain?.Device is { } device)
+            {
+                // Fire-and-forget by design: the current image is displayed without waiting for the previous one,
+                // which is drawn once it is available, and the method handles its own errors.
+                _ = LoadPreviousImageAsync(device, activeImage);
+            }
+        }
+
+        private async Task LoadPreviousImageAsync(CanvasDevice device, ImageFile activeImage)
+        {
+            try
+            {
+                await _bitmapCache.LoadCompanionAsync(device, activeImage);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Loading the previous image failed: {ex}");
             }
         }
 
@@ -1084,21 +1341,12 @@ namespace ImageOrganizer.Controls
                 if (ProtectedCursor != _primaryCursor)
                     ProtectedCursor = _primaryCursor;
             }
-            // The pointer is within the image bounds,
-            // so set the cursor to the hover cursor if manual translation or scaling is allowed,
-            // otherwise set it to the primary cursor
+            // The pointer is within the image bounds, where the image can be dragged and scaled,
+            // so set the cursor to the hover cursor
             else if (isWithinImage)
             {
-                if (!LockTranslation || !LockScaling)
-                {
-                    if (ProtectedCursor != _hoverCursor)
-                        ProtectedCursor = _hoverCursor;
-                }
-                else
-                {
-                    if (ProtectedCursor != _primaryCursor)
-                        ProtectedCursor = _primaryCursor;
-                }
+                if (ProtectedCursor != _hoverCursor)
+                    ProtectedCursor = _hoverCursor;
             }
             // The pointer is outside the image bounds,
             // so set the cursor to the primary cursor
@@ -1139,9 +1387,26 @@ namespace ImageOrganizer.Controls
                 {
                     oldSwapChain?.Dispose();
                 }
-
-                _bitmapCache.Dpi = SwapChainPanel.SwapChain.Dpi;
             }
+        }
+
+        /// <summary>
+        /// Applies <see cref="CacheMemoryLimit"/> to the bitmap cache.
+        /// </summary>
+        private void UpdateCacheMemoryLimit()
+        {
+            if (CacheMemoryLimit > 0)
+            {
+                _bitmapCache.MemoryLimit = CacheMemoryLimit * 1048576L;
+                return;
+            }
+
+            // The cache is kept within video memory, so that system memory is only used
+            // if something else takes the video memory that was left free.
+            // The limit is removed if the budget is not known, leaving the cache bound by its capacity alone.
+            var budget = VramHelper.GetVideoMemoryInfoForPrimaryAdapter()?.BudgetBytes ?? 0;
+            _videoMemoryBudgetTime = Environment.TickCount64;
+            _bitmapCache.MemoryLimit = (long)(budget * AutoCacheMemoryFraction);
         }
 
         private void EnsureRefreshRate()
@@ -1221,6 +1486,7 @@ namespace ImageOrganizer.Controls
         /// <summary>
         /// Pre-caches upcoming sibling images without blocking the caller.
         /// Reentrancy-safe: only one pre-caching pass runs at a time.
+        /// The pass ends early if the cache has no room left for upcoming images.
         /// </summary>
         /// <param name="imageFile">The currently displayed image whose siblings should be pre-cached</param>
         private async Task PreCacheUpcomingImagesAsync(ImageFile imageFile)
@@ -1233,9 +1499,12 @@ namespace ImageOrganizer.Controls
                 var startIndex = _mediaIndex + 1;
                 for (var i = startIndex; i < startIndex + AutoCacheThreshold && i < _mediaTotal; i++)
                 {
-                    if (imageFile.Parent.Children[i] is ImageFile nextImage && !nextImage.IsCached)
+                    // Images that are already cached are passed to the cache as well,
+                    // which marks them as being in use so that they are not released to make room for later ones
+                    if (imageFile.Parent.Children[i] is ImageFile nextImage &&
+                        await _bitmapCache.PreloadImageAsync(SwapChainPanel.SwapChain.Device, nextImage, imageFile) == false)
                     {
-                        await _bitmapCache.LoadImageAsync(SwapChainPanel.SwapChain.Device, nextImage);
+                        break;
                     }
                 }
             }
@@ -1281,6 +1550,10 @@ namespace ImageOrganizer.Controls
                 }
                 else if (m.NewValue is ImageFile imageFile)
                 {
+                    // The video memory budget changes as other applications use the GPU
+                    if (r.CacheMemoryLimit <= 0 && Environment.TickCount64 - r._videoMemoryBudgetTime >= VideoMemoryBudgetLifetime)
+                        r.UpdateCacheMemoryLimit();
+
                     var isAvailable = await r._bitmapCache.LoadImageAsync(r.SwapChainPanel.SwapChain.Device, imageFile);
                     if (isAvailable)
                         r.SetLayerToActiveImage(true);
@@ -1306,6 +1579,24 @@ namespace ImageOrganizer.Controls
             messenger.Register<ImagePresenterControl, RemoveImageFromCacheMessage>(this, (r, m) =>
             {
                 r._bitmapCache.RemoveImage(m.Path);
+            });
+
+            messenger.Register<ImagePresenterControl, CollectionChangedMessage<ViewModelElement>, string>(this, nameof(ViewModelNode.Children), (r, m) =>
+            {
+                if (!ReferenceEquals(m.Sender, r._overlayFolder) || r._isOverlayUpdatePending)
+                    return;
+
+                // The folder is looked at once the change to it is complete,
+                // since renaming an image takes it out of its folder for a moment
+                r._isOverlayUpdatePending = true;
+                var isQueued = r.DispatcherQueue.TryEnqueue(() =>
+                {
+                    r._isOverlayUpdatePending = false;
+                    r.UpdatePreviousImageOverlay();
+                });
+
+                if (!isQueued)
+                    r._isOverlayUpdatePending = false;
             });
 
             messenger.Register<ImagePresenterControl, ImageTransformRequestMessage>(this, (r, m) =>

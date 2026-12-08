@@ -55,6 +55,7 @@ namespace ImageOrganizer.ViewModel
                     ToolsToggleFlag2Command.NotifyCanExecuteChanged();
                     ToolsToggleFlag3Command.NotifyCanExecuteChanged();
                     ToolsToggleFlag4Command.NotifyCanExecuteChanged();
+                    DeleteImageTransformCommand.NotifyCanExecuteChanged();
                 }
             }
         }

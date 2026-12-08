@@ -78,6 +78,21 @@ namespace ImageOrganizer
         }
     }
 
+    public sealed class PercentTextConverter : IValueConverter
+    {
+        public object Convert(object value, Type targetType, object parameter, string language)
+        {
+            return value is IFormattable formattable
+                ? formattable.ToString("P0", CultureInfo.CurrentCulture)
+                : string.Empty;
+        }
+
+        public object ConvertBack(object value, Type targetType, object parameter, string language)
+        {
+            throw new NotImplementedException();
+        }
+    }
+
     public sealed class FlagMaskConverter : IValueConverter
     {
         public object? Convert(object value, Type targetType, object parameter, string language)

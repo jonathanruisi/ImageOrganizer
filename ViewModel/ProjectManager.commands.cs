@@ -177,6 +177,12 @@ namespace ImageOrganizer.ViewModel
             Label = "Save Image Transform",
             Description = "Save the current image transform"
         };
+
+        public XamlUICommand DeleteImageTransformCommand { get; private set; } = new XamlUICommand()
+        {
+            Label = "Delete Image Transform",
+            Description = "Delete the saved image transform"
+        };
         #endregion
 
         #region Event Handlers (Commands)
@@ -461,7 +467,17 @@ namespace ImageOrganizer.ViewModel
             int duplicateCount = 0;
             var checksumBag = new ConcurrentBag<string>();
 
-            foreach (var imageFile in SystemBrowserFolder!.Children.OfType<ImageFile>())
+            var images = SystemBrowserFolder!.Children.OfType<ImageFile>();
+            var imageCount = images.Count();
+            Messenger.Send(new SetInfoBarMessage()
+            {
+                Title = $"Scanning {imageCount} images in {SystemBrowserFolder.Name}...",
+                Message = string.Empty,
+                Severity = InfoBarSeverity.Informational,
+                IsCloseable = true
+            });
+
+            foreach (var imageFile in images)
             {
                 if (string.IsNullOrWhiteSpace(imageFile.Checksum))
                 {
@@ -481,8 +497,8 @@ namespace ImageOrganizer.ViewModel
 
                     Messenger.Send(new SetInfoBarMessage()
                     {
-                        Title = $"{duplicateCount} duplicates found in {SystemBrowserFolder.Name}",
-                        Message = imageFile.Name,
+                        Title = $"Scanning {imageCount} images in {SystemBrowserFolder.Name}...",
+                        Message = $"{duplicateCount} duplicates found",
                         Severity = InfoBarSeverity.Informational,
                         IsCloseable = true
                     });
@@ -492,7 +508,17 @@ namespace ImageOrganizer.ViewModel
                     if (imageFile.Checksum is not null)
                         checksumBag.Add(imageFile.Checksum);
                 }
+
+                imageFile.ReleaseCache();
             }
+
+            Messenger.Send(new SetInfoBarMessage()
+            {
+                Title = "Done",
+                Message = $"{duplicateCount} duplicates found",
+                Severity = InfoBarSeverity.Success,
+                IsCloseable = true
+            });
         }
 
         private void SystemBrowserUpOneLevelCommand_CanExecuteRequested(XamlUICommand sender, CanExecuteRequestedEventArgs args)
@@ -522,8 +548,28 @@ namespace ImageOrganizer.ViewModel
                 Rotation = response.Item3,
                 Scale = response.Item4
             };
+            DeleteImageTransformCommand.NotifyCanExecuteChanged();
 
             if (imageFile?.Parent is ViewModelFolder folder)
+            {
+                await folder.SaveMetadataAsync();
+            }
+        }
+
+        private void DeleteImageTransformCommand_CanExecuteRequested(XamlUICommand sender, CanExecuteRequestedEventArgs args)
+        {
+            args.CanExecute = ActiveElement is ImageFile imageFile && imageFile.Transform != default;
+        }
+
+        private async void DeleteImageTransformCommand_ExecuteRequested(XamlUICommand sender, ExecuteRequestedEventArgs args)
+        {
+            if (ActiveElement is not ImageFile imageFile || imageFile.Transform == default)
+                return;
+
+            imageFile.Transform = default;
+            DeleteImageTransformCommand.NotifyCanExecuteChanged();
+
+            if (imageFile.Parent is ViewModelFolder folder)
             {
                 await folder.SaveMetadataAsync();
             }
@@ -624,6 +670,13 @@ namespace ImageOrganizer.ViewModel
                 IsEnabled = true
             });
 
+            DeleteImageTransformCommand.KeyboardAccelerators.Add(new KeyboardAccelerator
+            {
+                Key = VirtualKey.T,
+                Modifiers = VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift,
+                IsEnabled = true
+            });
+
             GeneralPreviousCommand.CanExecuteRequested +=
                 GeneralPreviousCommand_CanExecuteRequested;
             GeneralPreviousCommand.ExecuteRequested +=
@@ -718,6 +771,11 @@ namespace ImageOrganizer.ViewModel
                 SaveImageTransformCommand_CanExecuteRequested;
             SaveImageTransformCommand.ExecuteRequested +=
                 SaveImageTransformCommand_ExecuteRequested;
+
+            DeleteImageTransformCommand.CanExecuteRequested +=
+                DeleteImageTransformCommand_CanExecuteRequested;
+            DeleteImageTransformCommand.ExecuteRequested +=
+                DeleteImageTransformCommand_ExecuteRequested;
         }
         #endregion
     }

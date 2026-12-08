@@ -96,6 +96,10 @@ namespace ImageOrganizer.Controls
         #endregion
 
         #region Pointer Manipulation Properties
+        /// <summary>
+        /// Gets or sets whether automatic view changes, such as subject framing or switching images,
+        /// leave the translation as it is. Pointer manipulation and hotkeys are not affected.
+        /// </summary>
         public bool LockTranslation
         {
             get => (bool)GetValue(LockTranslationProperty);
@@ -108,6 +112,10 @@ namespace ImageOrganizer.Controls
                                         typeof(ImagePresenterControl),
                                         new PropertyMetadata(false));
 
+        /// <summary>
+        /// Gets or sets whether automatic view changes, such as subject framing or switching images,
+        /// leave the scale as it is. Pointer manipulation and hotkeys are not affected.
+        /// </summary>
         public bool LockScaling
         {
             get => (bool)GetValue(LockScalingProperty);
@@ -120,6 +128,10 @@ namespace ImageOrganizer.Controls
                                         typeof(ImagePresenterControl),
                                         new PropertyMetadata(false));
 
+        /// <summary>
+        /// Gets or sets whether automatic view changes, such as subject framing, leveling, or switching images,
+        /// leave the rotation as it is. Pointer manipulation and hotkeys are not affected.
+        /// </summary>
         public bool LockRotation
         {
             get => (bool)GetValue(LockRotationProperty);
@@ -319,6 +331,18 @@ namespace ImageOrganizer.Controls
                                         typeof(ImagePresenterControl),
                                         new PropertyMetadata(string.Empty));
 
+        /// <summary>
+        /// Gets or sets whether the image that was displayed before the current one stays visible, drawn over it.
+        /// </summary>
+        /// <remarks>
+        /// This can only be set while <see cref="CanOverlayPreviousImage"/> is set, and is cleared along with it.
+        /// The previous image is drawn at <see cref="PreviousImageOpacity"/>, in grayscale if
+        /// <see cref="IsPreviousImageDesaturated"/> is set, in a view of its own that does not
+        /// follow the view of the current image: the one given by the image transform associated with it or,
+        /// if it has none, fitted to the control. Whatever is locked stays as the previous image was displayed,
+        /// as does a view that was arranged around the selected subjects or the level line.
+        /// Only an image from the same folder as the current image is overlaid.
+        /// </remarks>
         public bool OverlayPreviousImage
         {
             get => (bool)GetValue(OverlayPreviousImageProperty);
@@ -330,6 +354,22 @@ namespace ImageOrganizer.Controls
                                         typeof(bool),
                                         typeof(ImagePresenterControl),
                                         new PropertyMetadata(false, OnOverlayPreviousImageChanged));
+
+        /// <summary>
+        /// Gets whether <see cref="OverlayPreviousImage"/> can be set,
+        /// which takes at least two images in the folder of the displayed image.
+        /// </summary>
+        public bool CanOverlayPreviousImage
+        {
+            get => (bool)GetValue(CanOverlayPreviousImageProperty);
+            private set => SetValue(CanOverlayPreviousImageProperty, value);
+        }
+
+        public static readonly DependencyProperty CanOverlayPreviousImageProperty =
+            DependencyProperty.Register(nameof(CanOverlayPreviousImage),
+                                        typeof(bool),
+                                        typeof(ImagePresenterControl),
+                                        new PropertyMetadata(false));
         #endregion
 
         #region Visual Properties
@@ -460,6 +500,38 @@ namespace ImageOrganizer.Controls
                                         new PropertyMetadata(0.5f));
 
         /// <summary>
+        /// Gets or sets the opacity, in the range [0, 1], at which the previous image is drawn over the current one.
+        /// See <see cref="OverlayPreviousImage"/>.
+        /// </summary>
+        public double PreviousImageOpacity
+        {
+            get => (double)GetValue(PreviousImageOpacityProperty);
+            set => SetValue(PreviousImageOpacityProperty, value);
+        }
+
+        public static readonly DependencyProperty PreviousImageOpacityProperty =
+            DependencyProperty.Register(nameof(PreviousImageOpacity),
+                                        typeof(double),
+                                        typeof(ImagePresenterControl),
+                                        new PropertyMetadata(0.5, OnPreviousImageOpacityChanged));
+
+        /// <summary>
+        /// Gets or sets whether the previous image is drawn over the current one in grayscale,
+        /// which tells the two images apart. See <see cref="OverlayPreviousImage"/>.
+        /// </summary>
+        public bool IsPreviousImageDesaturated
+        {
+            get => (bool)GetValue(IsPreviousImageDesaturatedProperty);
+            set => SetValue(IsPreviousImageDesaturatedProperty, value);
+        }
+
+        public static readonly DependencyProperty IsPreviousImageDesaturatedProperty =
+            DependencyProperty.Register(nameof(IsPreviousImageDesaturated),
+                                        typeof(bool),
+                                        typeof(ImagePresenterControl),
+                                        new PropertyMetadata(false));
+
+        /// <summary>
         /// Shadow adjustment applied to the displayed image, in the range [-1, 1]. 0 leaves shadows unchanged.
         /// </summary>
         public double ImageShadows
@@ -515,6 +587,9 @@ namespace ImageOrganizer.Controls
         #endregion
 
         #region Performance Properties
+        /// <summary>
+        /// Gets or sets the largest number of images that are kept in the cache.
+        /// </summary>
         public int CacheCapacity
         {
             get => (int)GetValue(CacheCapacityProperty);
@@ -526,6 +601,26 @@ namespace ImageOrganizer.Controls
                                         typeof(int),
                                         typeof(ImagePresenterControl),
                                         new PropertyMetadata(500, OnCacheCapacityChanged));
+
+        /// <summary>
+        /// Gets or sets the largest total size, in megabytes, of the images that are kept in the cache.
+        /// The least recently used images are released when either this or <see cref="CacheCapacity"/> is exceeded.
+        /// </summary>
+        /// <remarks>
+        /// A value of <b>zero</b> sizes the cache to fit in video memory, so that system memory is not used.
+        /// A value greater than the amount of video memory lets the cache spill over into system memory.
+        /// </remarks>
+        public int CacheMemoryLimit
+        {
+            get => (int)GetValue(CacheMemoryLimitProperty);
+            set => SetValue(CacheMemoryLimitProperty, value);
+        }
+
+        public static readonly DependencyProperty CacheMemoryLimitProperty =
+            DependencyProperty.Register(nameof(CacheMemoryLimit),
+                                        typeof(int),
+                                        typeof(ImagePresenterControl),
+                                        new PropertyMetadata(0, OnCacheMemoryLimitChanged));
 
         public int AutoCacheThreshold
         {

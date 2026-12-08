@@ -11,6 +11,7 @@
     <local:RatingToSolidColorBrushConverter x:Key="RatingToBrushConverter"/>
     <local:RatingAdjustmentConverter x:Key="RatingConverter"/>
     <local:DecimalTextConverter x:Key="DecimalTextConverter"/>
+    <local:PercentTextConverter x:Key="PercentTextConverter"/>
     <local:ImageTransformToVisibilityConverter x:Key="ImageTransformToVisibilityConverter"/>
     <local:FlagMaskConverter x:Key="FlagMaskConverter"/>
 

@@ -60,10 +60,21 @@ namespace ImageOrganizer.ViewModel
     [ViewModelType(nameof(ImageFile))]
     public sealed partial class ImageFile : ViewModelFile, IMediaMetadata
     {
+        #region Constants
+        // At 96 DPI one image pixel is one DIP, so the bitmap is exactly the size of the image
+        // and the GPU applies the display scaling when the bitmap is drawn.
+        // Rendering at the display DPI instead would enlarge every bitmap by the square of the display scale.
+        private const float BitmapDpi = 96f;
+
+        // Images are always decoded to 32-bit BGRA
+        private const int BytesPerPixel = 4;
+        #endregion
+
         #region Fields
         private bool _isCached;
         private int _rating;
         private CanvasBitmap? _bitmap;
+        private long _bitmapSize;
         private double _blurScore = -1;
         private string? _checksum;
         private Size _originalSize;
@@ -108,8 +119,30 @@ namespace ImageOrganizer.ViewModel
         public CanvasBitmap? Bitmap
         {
             get => _bitmap;
-            set => SetProperty(ref _bitmap, value);
+            set
+            {
+                if (SetProperty(ref _bitmap, value))
+                {
+                    _bitmapSize = value is null
+                        ? 0
+                        : (long)value.SizeInPixels.Width * value.SizeInPixels.Height * BytesPerPixel;
+                }
+            }
         }
+
+        /// <summary>
+        /// Gets the amount of video memory, in bytes, held by <see cref="Bitmap"/>,
+        /// or zero if there is no bitmap.
+        /// </summary>
+        public long BitmapSize => _bitmapSize;
+
+        /// <summary>
+        /// Gets the amount of video memory, in bytes, that <see cref="Render"/> needs for this image,
+        /// or zero if the size of the image is not known yet.
+        /// </summary>
+        public long RenderedSize => BoundingRect.Width > 0 && BoundingRect.Height > 0
+            ? (long)BoundingRect.Width * (long)BoundingRect.Height * BytesPerPixel
+            : 0;
 
         /// <summary>
         /// Gets the blur score for this image computed via the Variance of Laplacian method.
@@ -161,13 +194,13 @@ namespace ImageOrganizer.ViewModel
         #endregion
 
         #region Public Methods
-        public async Task<bool> CropAsync(Rect cropRect, ICanvasResourceCreator? resourceCreator = null, float dpi = 96f)
+        public async Task<bool> CropAsync(Rect cropRect, ICanvasResourceCreator? resourceCreator = null)
         {
             BoundingRect = new Rect(cropRect.Left, cropRect.Top, cropRect.Width, cropRect.Height);
-            return await Render(resourceCreator, dpi);
+            return await Render(resourceCreator);
         }
 
-        public async Task<bool> Render(ICanvasResourceCreator? resourceCreator = null, float dpi = 96f)
+        public async Task<bool> Render(ICanvasResourceCreator? resourceCreator = null)
         {
             if (!IsReady && await MakeReadyAsync() == false)
             {
@@ -191,13 +224,13 @@ namespace ImageOrganizer.ViewModel
             {
                 resourceCreator ??= CanvasDevice.GetSharedDevice();
                 using var stream = await File.OpenReadAsync();
-                using var sourceBitmap = await CanvasBitmap.LoadAsync(resourceCreator, stream, dpi);
+                using var sourceBitmap = await CanvasBitmap.LoadAsync(resourceCreator, stream, BitmapDpi);
 
                 var rt = new CanvasRenderTarget(
                     resourceCreator,
                     (float)BoundingRect.Width,
                     (float)BoundingRect.Height,
-                    dpi,
+                    BitmapDpi,
                     sourceBitmap.Format,
                     sourceBitmap.AlphaMode);
 

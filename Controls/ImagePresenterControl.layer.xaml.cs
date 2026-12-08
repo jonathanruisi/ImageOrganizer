@@ -25,6 +25,13 @@ namespace ImageOrganizer.Controls
 
             #region Properties
             public ImageFile? ImageFile { get; set; }
+
+            /// <summary>
+            /// Gets or sets the view that the layer is displayed in. A layer without one is displayed
+            /// in the view of the control, which is the one that the pointer and the hotkeys change.
+            /// </summary>
+            public SubjectFrame? View { get; set; }
+
             public Matrix3x2 Transform { get; set; }
             public Quadrilateral TransformedImageQuadrilateral { get; set; }
             public Rect CropRectangle { get; set; }
@@ -68,21 +75,23 @@ namespace ImageOrganizer.Controls
             }
 
             /// <summary>
-            /// Updates the transformation matrix based on the current image scale, rotation, and translation values
+            /// Updates the transformation matrix based on the scale, rotation, and translation
+            /// values of the layer's <see cref="View"/> or, if it has none, of the control
             /// </summary>
             public void UpdateTransform()
             {
                 if (ImageFile is null)
                     return;
 
+                var view = View ?? new SubjectFrame(_parent.ImageRotation, _parent.ImageScale, _parent.ImageTranslationX, _parent.ImageTranslationY);
                 var imageRect = new Rect(0, 0, ImageFile.BoundingRect.Width, ImageFile.BoundingRect.Height);
 
                 // Create transform matrix
-                var offsetX = (_parent.SwapChainPanel.ActualWidth - ImageFile.BoundingRect.Width * _parent.ImageScale) / 2.0;
-                var offsetY = (_parent.SwapChainPanel.ActualHeight - ImageFile.BoundingRect.Height * _parent.ImageScale) / 2.0;
-                var translation = Matrix3x2.CreateTranslation((float)(_parent.ImageTranslationX + offsetX), (float)(_parent.ImageTranslationY + offsetY));
-                var rotation = Matrix3x2.CreateRotation((float)(_parent.ImageRotation * Math.PI / 180.0), imageRect.GetCenterPoint().ToVector2());
-                var scale = Matrix3x2.CreateScale((float)_parent.ImageScale);
+                var offsetX = (_parent.SwapChainPanel.ActualWidth - ImageFile.BoundingRect.Width * view.Scale) / 2.0;
+                var offsetY = (_parent.SwapChainPanel.ActualHeight - ImageFile.BoundingRect.Height * view.Scale) / 2.0;
+                var translation = Matrix3x2.CreateTranslation((float)(view.TranslationX + offsetX), (float)(view.TranslationY + offsetY));
+                var rotation = Matrix3x2.CreateRotation((float)(view.Rotation * Math.PI / 180.0), imageRect.GetCenterPoint().ToVector2());
+                var scale = Matrix3x2.CreateScale((float)view.Scale);
                 var transform = rotation * scale * translation;
 
                 // Get bounding rectangle for the transformed source image

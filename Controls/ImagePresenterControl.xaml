@@ -15,6 +15,9 @@
     <UserControl.KeyboardAccelerators>
         <KeyboardAccelerator Key="Escape" Invoked="UserControl_KeyboardAcceleratorInvoked"/>
         <KeyboardAccelerator Key="Enter" Invoked="UserControl_KeyboardAcceleratorInvoked"/>
+        <KeyboardAccelerator Key="Space" Invoked="UserControl_KeyboardAcceleratorInvoked"/>
+        <KeyboardAccelerator Key="PageUp" Invoked="UserControl_KeyboardAcceleratorInvoked"/>
+        <KeyboardAccelerator Key="PageDown" Invoked="UserControl_KeyboardAcceleratorInvoked"/>
         <KeyboardAccelerator Key="F" Invoked="UserControl_KeyboardAcceleratorInvoked"/>
         <KeyboardAccelerator Key="F" Modifiers="Control" Invoked="UserControl_KeyboardAcceleratorInvoked"/>
         <KeyboardAccelerator Key="L" Invoked="UserControl_KeyboardAcceleratorInvoked"/>
@@ -73,6 +76,8 @@
                           Height="40"
                           Padding="3"
                           Margin="5,2"
+                          ToolTipService.ToolTip="Keep the previous image visible over the current one (O)"
+                          IsEnabled="{x:Bind CanOverlayPreviousImage, Mode=OneWay}"
                           IsChecked="{x:Bind OverlayPreviousImage, Mode=TwoWay}">
                 <FontIcon FontFamily="Segoe Fluent Icons"
                           Margin="0"
@@ -80,6 +85,38 @@
                           HorizontalAlignment="Center"
                           VerticalAlignment="Center"
                           Glyph="&#xE81E;"/>
+            </ToggleButton>
+
+            <Slider x:Name="SliderPreviousImageOpacity"
+                    Width="150"
+                    Margin="5,0"
+                    VerticalAlignment="Center"
+                    Minimum="0"
+                    Maximum="1"
+                    StepFrequency="0.1"
+                    SmallChange="0.1"
+                    LargeChange="0.1"
+                    TickFrequency="0.1"
+                    TickPlacement="Outside"
+                    ThumbToolTipValueConverter="{StaticResource PercentTextConverter}"
+                    ToolTipService.ToolTip="Opacity of the previous image"
+                    Visibility="{x:Bind OverlayPreviousImage, Mode=OneWay}"
+                    Value="{x:Bind PreviousImageOpacity, Mode=TwoWay}"/>
+
+            <ToggleButton x:Name="ToggleButtonDesaturatePreviousImage"
+                          Width="40"
+                          Height="40"
+                          Padding="3"
+                          Margin="5,2"
+                          ToolTipService.ToolTip="Show the previous image in grayscale"
+                          Visibility="{x:Bind OverlayPreviousImage, Mode=OneWay}"
+                          IsChecked="{x:Bind IsPreviousImageDesaturated, Mode=TwoWay}">
+                <FontIcon FontFamily="Segoe Fluent Icons"
+                          Margin="0"
+                          FontSize="30"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Center"
+                          Glyph="&#xF570;"/>
             </ToggleButton>
 
             <AppBarSeparator/>

@@ -92,6 +92,7 @@
                              Margin="0"
                              Padding="0">
                     <MenuFlyoutItem Command="{x:Bind ViewModel.SaveImageTransformCommand}"/>
+                    <MenuFlyoutItem Command="{x:Bind ViewModel.DeleteImageTransformCommand}"/>
                 </MenuBarItem>
                 <MenuBarItem Title="Tools"
                              Margin="0"
